@@ -12,9 +12,11 @@ The Databricks notebook:
 - emits timestamped JSON progress logs for discovery, scanning, model calls, and CSV export;
 - builds `TABLE_CONTEXTS` and `PROPOSED_CHANGES` dictionaries;
 - writes a timestamped, editable CSV of table and column comment proposals.
+- suggests certification candidates for human review, without approving certification.
 
 The separate `apply_metadata_csv` notebook validates an edited proposal CSV, checks for metadata
-that changed after export, and applies only rows where `proposed_write` is true. This keeps generation
+that changed after export, and applies comments only where `proposed_write` is true. A separate
+`certified` approval can assign the native certification tag to a table or view. This keeps generation
 and mutation in separate runs so the CSV can be downloaded, edited, and uploaded before approval.
 
 The default analysis endpoint is `databricks-qwen35-122b-a10b`, with configurable fallbacks. Change it in the notebook settings or job parameters when the endpoint is unavailable in a workspace.
@@ -28,7 +30,7 @@ This is the recommended setup when Databricks CLI access is not available.
 3. Select **Import**, choose the downloaded ZIP file, and import it as an archive.
 4. Open `notebooks/semantic_metadata_generator` from the imported folder.
 5. Connect the notebook to serverless compute.
-6. In the first cell, set `include` to a narrow catalog, schema, table, or pattern. Optionally set `output_directory` to a Workspace or Unity Catalog Volume path.
+6. Edit the standalone first cell's `CONFIG` dictionary: set `include` to a narrow catalog, schema, table/view, or pattern. Optionally set `output_directory` to a Workspace or Unity Catalog Volume path.
 7. Run all cells and follow the timestamped progress messages in the notebook output.
 8. Download the generated CSV, edit `proposed_write` and `new_metadata`, then upload it to a Workspace or Volume path.
 9. Open `notebooks/apply_metadata_csv`, set `csv_path` to the uploaded file, and run all cells.
@@ -51,6 +53,22 @@ Edit these fields during review:
 
 - `proposed_write`: set to `true` to apply the row or `false` to skip it;
 - `new_metadata`: the description to write; leave it blank with `proposed_write=true` to clear the description.
+- `certified`: on a relation-description row only, set to `yes` or `true` to certify the table/view.
+  Blank, `no`, and `false` leave certification unchanged; they never remove or deprecate it.
+
+Certification fields on relation-description rows:
+
+| Field | Meaning |
+| --- | --- |
+| `suggested_certified` | Model recommendation for steward review; never an approval |
+| `certification_confidence` | Model confidence in that recommendation, not a quality score |
+| `certification_rationale` | Evidence and remaining review considerations |
+| `current_certification_status` | Existing native status, blank when untagged, or `unknown` if tags could not be read |
+| `certified` | Human approval, initially blank regardless of model confidence |
+
+Comment and certification approvals are independent: `proposed_write=false, certified=yes`
+certifies without changing the description. Column-description rows cannot approve certification.
+Older exports without these fields remain supported as comment-only CSVs.
 
 The CSV also includes `confidence`, `current_metadata`, model action and rationale, column data type and
 nullability, model endpoint, and generation timestamp. By default, the apply notebook
@@ -70,6 +88,11 @@ Selectors accept `*`, `?`, character groups, and SQL-style `%` wildcards.
 
 An empty include list means all visible relations. Exclusions always win. The notebook excludes `system.*.*` and `__databricks_internal.*.*` by default.
 It also excludes relation names beginning with `__` or `event_log_`, which are commonly hidden pipeline implementation objects rather than user-facing tables.
+
+Selectors are not restricted to a particular catalog. They can select any visible, supported Unity
+Catalog relation in this workspace, including another catalog or multiple catalogs. Discovery reflects
+visibility, not permission to edit. Comment writes and tag assignment still require their respective
+privileges. Start with one exact target when expanding scope.
 
 ## Data handling
 
@@ -91,7 +114,25 @@ The included test job analyzes `samples.nyctaxi.trips` and writes a proposal CSV
 
 ## Run the notebook directly
 
-Open `notebooks/semantic_metadata_generator.ipynb` in Databricks and edit the first cell or its widgets. Important defaults:
+Both notebooks start with a standalone, editable `CONFIG` cell containing Python lists, booleans,
+numbers, and strings. Imports, logging, Spark calls, and execution live in subsequent cells.
+Edit that cell, then run all cells.
+
+The **Settings source** dropdown defaults to `cell`: existing scope or model widgets are ignored,
+so stale widget values do not override edits to `CONFIG`. To retain widget-based operation or run
+parameterized Jobs, explicitly select `widgets` or pass `configuration_source=widgets` as a notebook
+task parameter. The included test Job supplies this parameter.
+
+For example, edit these entries in the generator's first cell:
+
+```python
+"include": ["YOUR_CATALOG.YOUR_SCHEMA"],
+"views_only": True,
+"max_tables": 10,
+"suggest_certification": True,
+```
+
+Important defaults:
 
 - `include=[]`: scan all visible, supported tables up to `max_tables`;
 - `output_directory=""`: write to `/Workspace/Users/<current-user>/dbx-metadata`; set a Workspace or `/Volumes/...` directory to override it;
@@ -100,6 +141,7 @@ Open `notebooks/semantic_metadata_generator.ipynb` in Databricks and edit the fi
 - `views_only=true`: scan ordinary views only, even if `include_views=false`;
 - `include_views=true` with `views_only=false`: retain the broader table, view, materialized-view, streaming-table, and metric-view discovery mode;
 - `min_proposed_confidence=0.85`: minimum confidence for the initial `proposed_write=true` recommendation;
+- `suggest_certification=true`: request a certification-candidate recommendation with each relation proposal;
 - `log_level=INFO`: emit progress events; use `WARNING` or `ERROR` for quieter runs.
 
 The generated filename has the form `metadata_proposals_YYYYMMDDTHHMMSSZ.csv`. The generator never applies comments.
@@ -114,12 +156,12 @@ Existing tables-only runs keep their defaults.
 ### Generate and review
 
 1. Import the updated repository ZIP, including `src`, or update the existing Git folder.
-2. Open `notebooks/semantic_metadata_generator` and set these widget values:
+2. Open `notebooks/semantic_metadata_generator` and edit these first-cell `CONFIG` entries:
 
-   | Widget | Value |
+   | Setting | Value |
    | --- | --- |
    | `include` | `["YOUR_CATALOG.YOUR_SCHEMA.YOUR_VIEW"]` |
-   | `views_only` | `true` |
+   | `views_only` | `True` |
    | `max_tables` | `1` for the first run; this limit counts relations, including views |
    | `sample_rows` | `8`, or `0` for schema-and-existing-metadata-only proposals |
    | `output_directory` | A writable Workspace or Volume directory, or blank for your home |
@@ -165,16 +207,48 @@ References:
 - [Databricks COMMENT ON: supported relations, permissions, runtime requirements, and schema evolution](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-ddl-comment)
 - [Databricks information_schema.tables: relation types](https://docs.databricks.com/aws/en/sql/language-manual/information-schema/tables)
 
+## Certification review and apply
+
+The model suggests candidates using the metadata context; it cannot validate organizational
+quality standards. Review the rationale and the asset itself before setting `certified=yes`.
+Recommendations for deprecated assets are suppressed.
+
+The apply notebook uses the native `system.certification_status=certified` system-governed tag
+with `SET TAG ON TABLE`, which accepts table and view names. It never creates a lookalike custom
+`certified` tag, removes certification, or overrides deprecation. Already-certified approvals
+are verified without reassigning the tag.
+
+Certification requires Databricks SQL or Runtime 16.1+, **ASSIGN** on the
+`system.certification_status` governed tag, plus object ownership or **APPLY TAG** on the
+object with **USE CATALOG** and **USE SCHEMA** on its parents. These permissions are separate
+from permission to update comments.
+
+Before any writes, the notebook reads current certification for every approved relation.
+An unreadable or unknown status, existing deprecation, or stale status stops preflight.
+`allow_stale_metadata=true` never permits overriding deprecated or unknown live statuses.
+Tag-assignment permissions are enforced by Databricks when the statement executes.
+
+Results include separate comment and certification statuses. A permission error or failed
+readback is reported as an error, including when a comment was written before certification
+failed. The notebooks do not provide automatic rollback or metadata time-travel snapshots.
+Retain the review CSV as the before/after record; restore comments or tag status explicitly
+after reviewing a partial run. Certification is a discovery/trust signal, not an access-control rule.
+
+References:
+- [Flag data as certified or deprecated](https://docs.databricks.com/aws/en/data-governance/unity-catalog/certify-deprecate-data)
+- [SET TAG syntax and permissions](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-ddl-set-tag)
+
 ## Apply an edited CSV
 
-Open `notebooks/apply_metadata_csv.ipynb` and set:
+Open `notebooks/apply_metadata_csv.ipynb` and edit its standalone first-cell `CONFIG`:
 
 - `csv_path`: required path to the uploaded edited CSV;
 - `allow_stale_metadata=false`: stop before applying anything when a selected target changed after export;
 - `log_level=INFO`: progress verbosity.
 
-The apply notebook validates the full CSV and preflights every selected target before issuing comment DDL.
-It verifies each applied value afterward. Rows with `proposed_write=false` are ignored.
+The apply notebook validates the full CSV and preflights every selected target before issuing DDL.
+It verifies each applied comment and certification afterward. A row is ignored only when both
+`proposed_write` and `certified` are false or blank.
 
 ## Local checks
 

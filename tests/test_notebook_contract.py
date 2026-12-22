@@ -1,3 +1,4 @@
+import ast
 import json
 import unittest
 from pathlib import Path
@@ -24,15 +25,16 @@ class NotebookContractTest(unittest.TestCase):
 
     def test_first_cell_contains_settings(self) -> None:
         self.assertEqual(self.notebook["cells"][0]["cell_type"], "code")
-        self.assertIn("DEFAULTS = {", "".join(self.notebook["cells"][0]["source"]))
+        self.assertIn("CONFIG = {", "".join(self.notebook["cells"][0]["source"]))
 
     def test_safe_defaults_are_present(self) -> None:
-        self.assertIn('"output_directory": ""', self.source)
-        self.assertIn('"include": "[]"', self.source)
-        self.assertIn('"*.*.__*"', self.source)
-        self.assertIn('"*.*.event_log_*"', self.source)
-        self.assertIn('"model_endpoint": "databricks-qwen35-122b-a10b"', self.source)
-        self.assertIn('"log_level": "INFO"', self.source)
+        config = ast.literal_eval(ast.parse("".join(self.notebook["cells"][0]["source"])).body[0].value)
+        self.assertEqual(config["output_directory"], "")
+        self.assertEqual(config["include"], [])
+        self.assertIn("*.*.__*", config["exclude"])
+        self.assertIn("*.*.event_log_*", config["exclude"])
+        self.assertEqual(config["model_endpoint"], "databricks-qwen35-122b-a10b")
+        self.assertEqual(config["log_level"], "INFO")
         self.assertNotIn("dry_run", self.source.casefold())
 
     def test_samples_are_not_saved_in_context(self) -> None:
@@ -74,8 +76,8 @@ class ApplyNotebookContractTest(unittest.TestCase):
         cls.source = "\n".join(cls.code_cells)
 
     def test_requires_csv_path_and_defaults_to_stale_protection(self) -> None:
-        self.assertIn('"csv_path": ""', self.source)
-        self.assertIn('"allow_stale_metadata": "false"', self.source)
+        self.assertIn('"csv_path": \'\'', self.source)
+        self.assertIn('"allow_stale_metadata": False', self.source)
         self.assertIn('raise ValueError("csv_path is required")', self.source)
 
     def test_preflights_before_comment_ddl(self) -> None:

@@ -10,6 +10,7 @@ resources:
           notebook_task:
             notebook_path: ../notebooks/semantic_metadata_generator.ipynb
             base_parameters:
+              configuration_source: widgets
               include: '["samples.nyctaxi.trips"]'
               model_endpoint: databricks-qwen35-122b-a10b
               model_fallbacks: '["databricks-gpt-oss-120b"]'

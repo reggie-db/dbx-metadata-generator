@@ -22,10 +22,10 @@ NOTEBOOKS = Path(__file__).resolve().parents[1] / "notebooks"
 
 
 def notebook_cells(name):
-    return [
-        "".join(cell["source"])
+    return {
+        cell["id"]: "".join(cell["source"])
         for cell in json.loads((NOTEBOOKS / f"{name}.ipynb").read_text())["cells"]
-    ]
+    }
 
 
 class ViewWorkflowTest(unittest.TestCase):
@@ -35,7 +35,7 @@ class ViewWorkflowTest(unittest.TestCase):
         cls.apply = notebook_cells("apply_metadata_csv")
 
     def configuration(self, overrides):
-        settings = dict(overrides)
+        settings = {"configuration_source": "widgets", **overrides}
         widgets = Mock()
         widgets.get.side_effect = lambda name: settings[name]
         widgets.text.side_effect = lambda name, default, label: settings.setdefault(name, default)
@@ -43,7 +43,8 @@ class ViewWorkflowTest(unittest.TestCase):
         spark.sql.return_value.first.return_value = {"user": "tester@example.com"}
         namespace = {"spark": spark, "dbutils": Mock(widgets=widgets)}
         with contextlib.redirect_stdout(io.StringIO()):
-            exec(self.generator[0], namespace)
+            exec(self.generator["generator-settings"], namespace)
+            exec(self.generator["cell-01"], namespace)
         return namespace
 
     def test_views_only_enables_views_without_changing_table_defaults(self):
@@ -80,7 +81,7 @@ class ViewWorkflowTest(unittest.TestCase):
             "progress": Mock(),
             "logging": logging,
         }
-        exec(self.generator[3], namespace)
+        exec(self.generator["cell-04"], namespace)
         return namespace
 
     def test_default_discovery_still_selects_only_tables(self):
@@ -119,7 +120,7 @@ class ViewWorkflowTest(unittest.TestCase):
             "MAX_SAMPLE_COLUMNS": 1,
             "MAX_CELL_CHARS": 240,
         }
-        exec(self.generator[2], namespace)
+        exec(self.generator["cell-03"], namespace)
         return namespace
 
     def view_metadata(self):
@@ -220,14 +221,14 @@ class ViewWorkflowTest(unittest.TestCase):
             "json": json, "logging": logging,
         }
         # Import the same target constants as the real settings cell.
-        exec("from dbx_metadata_generator.review_csv import COLUMN_DESCRIPTION, TABLE_DESCRIPTION", namespace)
-        exec(self.apply[2], namespace)
+        exec("from dbx_metadata_generator.review_csv import COLUMN_DESCRIPTION, TABLE_DESCRIPTION, parse_write_flag", namespace)
+        exec(self.apply["apply-cell-03"], namespace)
         return namespace, comments, writes
 
     def test_view_csv_round_trip_and_apply_use_existing_comment_ddl(self):
         namespace, comments, writes = self.apply_namespace()
         with contextlib.redirect_stdout(io.StringIO()):
-            exec(self.apply[3], namespace)
+            exec(self.apply["apply-cell-04"], namespace)
         self.assertEqual(len(writes), 2)
         self.assertEqual(comments, {
             "": "Reviewed description", "order.id": "Reviewed description", "skipped": "Old",
@@ -239,7 +240,7 @@ class ViewWorkflowTest(unittest.TestCase):
     def test_stale_view_comment_blocks_all_writes(self):
         namespace, _, writes = self.apply_namespace(stale=True)
         with self.assertRaisesRegex(RuntimeError, "changed since the CSV was exported"):
-            exec(self.apply[3], namespace)
+            exec(self.apply["apply-cell-04"], namespace)
         self.assertEqual(writes, [])
 
     def test_view_comment_readback_failure_is_reported(self):
@@ -248,7 +249,7 @@ class ViewWorkflowTest(unittest.TestCase):
         namespace["spark"].sql.side_effect = None
         namespace["spark"].sql.return_value.first.return_value = {"comment": "Old"}
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(RuntimeError):
-            exec(self.apply[3], namespace)
+            exec(self.apply["apply-cell-04"], namespace)
         self.assertEqual(namespace["RUN_SUMMARY"]["error_count"], 2)
         namespace["dbutils"].notebook.exit.assert_not_called()
 

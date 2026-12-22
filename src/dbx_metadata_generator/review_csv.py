@@ -11,6 +11,19 @@ from typing import Any, Iterable, Mapping, Sequence
 TABLE_DESCRIPTION = "TABLE_DESCRIPTION"
 COLUMN_DESCRIPTION = "COLUMN_DESCRIPTION"
 TABLE_DESCRIPTION_PATH_SEGMENT = "[DESCRIPTION]"
+CERTIFICATION_TAG = "system.certification_status"
+CERTIFIED = "certified"
+DEPRECATED = "deprecated"
+UNKNOWN_CERTIFICATION = "unknown"
+
+# Optional on older exports. A missing approval always means no certification change.
+CERTIFICATION_DEFAULTS = {
+    "suggested_certified": "",
+    "certification_confidence": "",
+    "certification_rationale": "",
+    "current_certification_status": UNKNOWN_CERTIFICATION,
+    "certified": "",
+}
 
 CSV_FIELDS = (
     "metadata_path",
@@ -29,6 +42,7 @@ CSV_FIELDS = (
     "nullable",
     "model_endpoint",
     "generated_at_utc",
+    *CERTIFICATION_DEFAULTS,
 )
 
 
@@ -104,6 +118,17 @@ def build_review_rows(
                 evolve_existing_comments=evolve_existing_comments,
             )
         )
+        certification = proposed.get("certification") or {}
+        current_status = metadata.get("current_certification_status", UNKNOWN_CERTIFICATION)
+        recommended = parse_write_flag(
+            str(certification.get("recommended") or False), field_name="suggested_certified"
+        )
+        rows[-1].update({
+            "suggested_certified": str(recommended and current_status != DEPRECATED).lower(),
+            "certification_confidence": float(certification.get("confidence") or 0.0),
+            "certification_rationale": certification.get("rationale") or "",
+            "current_certification_status": current_status,
+        })
 
         column_changes = proposed["columns"]
         for column in metadata.get("columns", []):
@@ -159,6 +184,7 @@ def _review_row(
         "rationale": change.get("rationale") or "",
         "data_type": data_type,
         "nullable": nullable,
+        **CERTIFICATION_DEFAULTS,
     }
 
 
@@ -191,7 +217,7 @@ def read_review_csv(csv_path: str | Path) -> list[dict[str, str]]:
     with path.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
         fieldnames = set(reader.fieldnames or [])
-        missing = set(CSV_FIELDS) - fieldnames
+        missing = set(CSV_FIELDS) - set(CERTIFICATION_DEFAULTS) - fieldnames
         if missing:
             raise ValueError(f"CSV is missing required columns: {', '.join(sorted(missing))}")
         rows = []
@@ -199,19 +225,25 @@ def read_review_csv(csv_path: str | Path) -> list[dict[str, str]]:
             if None in row:
                 raise ValueError(f"Row {line_number} has more values than the CSV header")
             if any((value or "").strip() for value in row.values()):
-                rows.append(dict(row))
+                rows.append({
+                    **row,
+                    **{
+                        field: default if row.get(field) is None else row[field]
+                        for field, default in CERTIFICATION_DEFAULTS.items()
+                    },
+                })
     validate_review_rows(rows)
     return rows
 
 
-def parse_write_flag(value: str | None) -> bool:
+def parse_write_flag(value: str | None, *, field_name: str = "proposed_write") -> bool:
     """Parse a review CSV write flag without treating arbitrary text as truthy."""
     normalized = (value or "").strip().casefold()
     if normalized in {"true", "1", "yes", "y"}:
         return True
     if normalized in {"", "false", "0", "no", "n"}:
         return False
-    raise ValueError(f"Unsupported proposed_write value: {value!r}")
+    raise ValueError(f"Unsupported {field_name} value: {value!r}")
 
 
 def validate_review_rows(rows: Sequence[Mapping[str, str]]) -> None:
@@ -238,6 +270,9 @@ def validate_review_rows(rows: Sequence[Mapping[str, str]]) -> None:
                 f"expected {expected_path!r}"
             )
         parse_write_flag(row.get("proposed_write"))
+        certify = parse_write_flag(row.get("certified"), field_name="certified")
+        if certify and target_type != TABLE_DESCRIPTION:
+            raise ValueError(f"Row {number}: certified can only approve a table or view, not a column")
         key = (target_type, catalog, schema, table, column)
         if key in seen:
             raise ValueError(f"Row {number} duplicates metadata target {row.get('metadata_path')!r}")
