@@ -1,6 +1,6 @@
 # dbx-metadata-generator
 
-Generate confidence-scored Unity Catalog table and column comment proposals from schema metadata and ephemeral random samples.
+Generate confidence-scored Unity Catalog table, view, and column comment proposals from schema metadata and ephemeral random samples.
 
 The Databricks notebook:
 
@@ -96,11 +96,74 @@ Open `notebooks/semantic_metadata_generator.ipynb` in Databricks and edit the fi
 - `include=[]`: scan all visible, supported tables up to `max_tables`;
 - `output_directory=""`: write to `/Workspace/Users/<current-user>/dbx-metadata`; set a Workspace or `/Volumes/...` directory to override it;
 - `max_tables=25` and `sample_rows=8`: bound cost and runtime;
-- `include_views=false`: scan managed, external, and foreign tables only;
+- `include_views=false` and `views_only=false`: scan managed, external, and foreign tables only;
+- `views_only=true`: scan ordinary views only, even if `include_views=false`;
+- `include_views=true` with `views_only=false`: retain the broader table, view, materialized-view, streaming-table, and metric-view discovery mode;
 - `min_proposed_confidence=0.85`: minimum confidence for the initial `proposed_write=true` recommendation;
 - `log_level=INFO`: emit progress events; use `WARNING` or `ERROR` for quieter runs.
 
 The generated filename has the form `metadata_proposals_YYYYMMDDTHHMMSSZ.csv`. The generator never applies comments.
+
+## Views runbook
+
+The original defaults exclude views during discovery. Existing imports can opt in with
+`include_views=true` and an exact view selector. The updated notebook adds `views_only=true`
+to keep base tables out of a views run, including when the selector covers a whole schema.
+Existing tables-only runs keep their defaults.
+
+### Generate and review
+
+1. Import the updated repository ZIP, including `src`, or update the existing Git folder.
+2. Open `notebooks/semantic_metadata_generator` and set these widget values:
+
+   | Widget | Value |
+   | --- | --- |
+   | `include` | `["YOUR_CATALOG.YOUR_SCHEMA.YOUR_VIEW"]` |
+   | `views_only` | `true` |
+   | `max_tables` | `1` for the first run; this limit counts relations, including views |
+   | `sample_rows` | `8`, or `0` for schema-and-existing-metadata-only proposals |
+   | `output_directory` | A writable Workspace or Volume directory, or blank for your home |
+
+   `views_only` takes precedence over `include_views`. For a later schema-wide run, set
+   `include` to `["YOUR_CATALOG.YOUR_SCHEMA"]` and increase `max_tables`.
+3. Run all cells. Confirm discovery reports `supported_types=["VIEW"]`, selection contains
+   the intended view, and the final summary has `scan_error_count=0` and a nonempty CSV.
+   A zero-selection warning points to selectors, visibility, and view settings.
+4. Download the CSV. The existing `table_name` field also identifies a view; no CSV format
+   change is required. Review `new_metadata` and every `proposed_write` flag before applying.
+   Confidence can initially select rows; set unwanted rows to `false`.
+
+The generator samples the view's output rather than writing to its source tables. If
+`TABLESAMPLE` fails during query creation or execution, the notebook tries a bounded
+fractional sample of the projected relation. That fallback may return no rows; schema-only
+generation is supported. A row limit bounds returned data, not the cost of executing a
+complex view. Sampling errors are reported in `scan_error_count`; they do not establish
+that view comments are unsupported.
+
+### Apply and verify
+
+1. Use Databricks SQL or Databricks Runtime 16.1+ for view-column comments.
+2. Run as the view owner, with access to its catalog and schema. Generation also needs
+   permission to select the view and query the configured model.
+3. Upload the edited CSV and run `notebooks/apply_metadata_csv` with that `csv_path`.
+   Keep `allow_stale_metadata=false` unless overwriting changed comments is intentional.
+4. Check `applied_count`, `error_count=0`, and the view and column comments in Catalog
+   Explorer. The apply notebook reads each comment back immediately after writing it.
+
+The existing `COMMENT ON TABLE` syntax accepts a view name. `COMMENT ON COLUMN` accepts
+a view-column name. Neither statement replaces the view, changes its query, or writes
+comments to the underlying tables.
+
+**Limits:** `views_only=true` selects ordinary `VIEW` relations, not materialized or metric
+views or streaming tables. The legacy `include_views=true` mode still discovers those
+additional relation types, but this runbook does not validate their query or apply behavior.
+For a view defined `WITH SCHEMA EVOLUTION`, Databricks can repopulate column comments from
+the view query on the next reference. Do not treat immediate readback as a persistence
+guarantee for those views. A later view replacement can also discard manually set metadata.
+
+References:
+- [Databricks COMMENT ON: supported relations, permissions, runtime requirements, and schema evolution](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-ddl-comment)
+- [Databricks information_schema.tables: relation types](https://docs.databricks.com/aws/en/sql/language-manual/information-schema/tables)
 
 ## Apply an edited CSV
 
