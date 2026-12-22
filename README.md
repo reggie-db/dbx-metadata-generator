@@ -21,6 +21,17 @@ and mutation in separate runs so the CSV can be downloaded, edited, and uploaded
 
 The default analysis endpoint is `databricks-qwen35-122b-a10b`, with configurable fallbacks. Change it in the notebook settings or job parameters when the endpoint is unavailable in a workspace.
 
+## Fresh Databricks Git folder
+
+For an existing installation, cloning into a new folder may be easier than updating notebooks
+and helper files individually. Keep the old folder unchanged until the new workflow is confirmed.
+Create a new Databricks Git folder using `https://github.com/reggie-db/dbx-metadata-generator.git`,
+select `main`, then open `notebooks/semantic_metadata_generator`. Edit its first `CONFIG` cell and
+run on serverless compute. Keep the **Settings source** dropdown set to `cell`.
+
+If Git access is unavailable, import the entire repository ZIP into a new folder instead.
+Both setup methods must include `src`; importing only the notebooks is insufficient.
+
 ## Manual Databricks upload
 
 This is the recommended setup when Databricks CLI access is not available.
@@ -93,6 +104,24 @@ Selectors are not restricted to a particular catalog. They can select any visibl
 Catalog relation in this workspace, including another catalog or multiple catalogs. Discovery reflects
 visibility, not permission to edit. Comment writes and tag assignment still require their respective
 privileges. Start with one exact target when expanding scope.
+
+Use several entries in the first cell's `include` list to combine catalogs in one run:
+
+```python
+"include": ["CATALOG_A.SCHEMA_A.VIEW_A", "CATALOG_B.SCHEMA_B.VIEW_B"],
+"views_only": True,
+"max_tables": 2,
+```
+
+Replace every placeholder with an actual identifier, including the catalog spelling shown in
+Catalog Explorer. This first check selects one exact view from each catalog. After reviewing it,
+use `CATALOG_A.SCHEMA_A` and `CATALOG_B.SCHEMA_B` for schema-wide selection, or `CATALOG_A` and
+`CATALOG_B` for catalog-wide selection. Includes are combined; exclusions still win.
+`max_tables` is a single cap across all selected catalogs, not a per-catalog limit. Discovery is
+sorted by catalog, schema, and relation name, so a small cap can fill before later catalogs are
+reached. Increase the cap deliberately when broadening scope; `0` removes the cap. The exported
+CSV retains each target's catalog, and the apply notebook uses fully qualified identifiers, so
+one reviewed CSV can contain changes from multiple catalogs.
 
 ## Data handling
 

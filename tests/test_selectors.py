@@ -26,6 +26,15 @@ class RelationFilterTest(unittest.TestCase):
         self.assertTrue(table.matches("main", "sales", "orders"))
         self.assertFalse(table.matches("main", "sales", "customers"))
 
+    def test_multiple_catalogs_are_combined_and_exclusions_still_win(self) -> None:
+        relation_filter = RelationFilter.compile(
+            ["metroplex.sales", "other_catalog.sales"], ["other_catalog.sales.private_*"],
+        )
+        self.assertTrue(relation_filter.matches("metroplex", "sales", "orders"))
+        self.assertTrue(relation_filter.matches("OTHER_CATALOG", "sales", "orders"))
+        self.assertFalse(relation_filter.matches("other_catalog", "sales", "private_orders"))
+        self.assertFalse(relation_filter.matches("unselected", "sales", "orders"))
+
     def test_globs_and_sql_percent_wildcards(self) -> None:
         relation_filter = RelationFilter.compile(["prod*.sales?.order%"])
         self.assertTrue(relation_filter.matches("production", "sales1", "orders"))

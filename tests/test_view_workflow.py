@@ -59,15 +59,16 @@ class ViewWorkflowTest(unittest.TestCase):
             [call.args[0] for call in views["dbutils"].widgets.get.call_args_list],
         )
 
-    def discover(self, *, include_views=False, views_only=False, limit=0, exclude=(), include=()):
-        candidates = [
-            {"catalog": "main", "schema": "sales", "table": name, "table_type": kind}
-            for name, kind in [
-                ("a_table", "MANAGED"), ("b_external", "EXTERNAL"), ("c_foreign", "FOREIGN"),
-                ("d_view", "VIEW"), ("e_view", "VIEW"), ("f_materialized", "MATERIALIZED_VIEW"),
-                ("g_streaming", "STREAMING_TABLE"), ("h_metric", "METRIC_VIEW"),
+    def discover(self, *, include_views=False, views_only=False, limit=0, exclude=(), include=(), candidates=None):
+        if candidates is None:
+            candidates = [
+                {"catalog": "main", "schema": "sales", "table": name, "table_type": kind}
+                for name, kind in [
+                    ("a_table", "MANAGED"), ("b_external", "EXTERNAL"), ("c_foreign", "FOREIGN"),
+                    ("d_view", "VIEW"), ("e_view", "VIEW"), ("f_materialized", "MATERIALIZED_VIEW"),
+                    ("g_streaming", "STREAMING_TABLE"), ("h_metric", "METRIC_VIEW"),
+                ]
             ]
-        ]
         spark = Mock()
         spark.sql.return_value.collect.return_value = [
             Mock(asDict=Mock(return_value=row)) for row in candidates
@@ -105,6 +106,29 @@ class ViewWorkflowTest(unittest.TestCase):
     def test_include_views_retains_existing_broad_mode(self):
         result = self.discover(include_views=True)
         self.assertEqual(len(result["selected_relations"]), 8)
+
+    def test_discovery_combines_catalogs_before_applying_global_limit(self):
+        candidates = [
+            {"catalog": catalog, "schema": "sales", "table": name, "table_type": kind}
+            for catalog, name, kind in [
+                ("metroplex", "a_table", "MANAGED"),
+                ("metroplex", "v_orders", "VIEW"),
+                ("other_catalog", "private_view", "VIEW"),
+                ("other_catalog", "v_orders", "VIEW"),
+                ("unselected", "v_orders", "VIEW"),
+            ]
+        ]
+        for limit, expected_catalogs in [(0, ["metroplex", "other_catalog"]),
+                                         (2, ["metroplex", "other_catalog"]),
+                                         (1, ["metroplex"])]:
+            with self.subTest(limit=limit):
+                result = self.discover(
+                    views_only=True, limit=limit, candidates=candidates,
+                    include=["metroplex.sales", "other_catalog.sales"],
+                    exclude=["other_catalog.sales.private_view"],
+                )
+                self.assertEqual([row["catalog"] for row in result["selected_relations"]], expected_catalogs)
+                self.assertIn("FROM system.information_schema.tables", result["spark"].sql.call_args.args[0])
 
     def test_empty_selection_explains_view_settings(self):
         result = self.discover(include=["main.sales.d_view"])
@@ -236,6 +260,54 @@ class ViewWorkflowTest(unittest.TestCase):
         self.assertEqual(namespace["RUN_SUMMARY"]["applied_count"], 2)
         self.assertEqual(namespace["RUN_SUMMARY"]["error_count"], 0)
         namespace["dbutils"].notebook.exit.assert_called_once()
+
+    def test_multi_catalog_csv_and_apply_keep_same_named_views_separate(self):
+        contexts, changes = {}, {}
+        for catalog in ("metroplex", "other_catalog"):
+            fqn = f"{catalog}.sales.v_orders"
+            contexts[fqn] = {
+                "catalog": catalog, "schema": "sales", "table": "v_orders",
+                "table_type": "VIEW", "columns": [],
+            }
+            changes[fqn] = {"table": {
+                "existing_description": "Old", "proposed_description": f"Reviewed {catalog}",
+                "action": "evolve", "confidence": 0.95,
+            }, "columns": {}}
+        rows = build_review_rows(
+            contexts, changes, minimum_confidence=0.85, evolve_existing_comments=True,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            rows = read_review_csv(write_review_csv(rows, directory))
+        comments = {row["catalog_name"]: row["current_metadata"] for row in rows}
+        commands = {
+            f"COMMENT ON TABLE `{row['catalog_name']}`.`sales`.`v_orders` IS '{row['new_metadata']}'": row
+            for row in rows
+        }
+        writes = []
+
+        def sql(query, args=None):
+            if query in commands:
+                row = commands[query]
+                comments[row["catalog_name"]] = row["new_metadata"]
+                writes.append(query)
+                return Mock()
+            if args is not None and "SELECT comment" in query:
+                return Mock(first=Mock(return_value={"comment": comments[args["catalog"]]}))
+            raise AssertionError(f"Unexpected SQL: {query}")
+
+        namespace = {
+            "spark": Mock(sql=Mock(side_effect=sql)), "REVIEW_ROWS": rows, "SELECTED_ROWS": rows,
+            "ALLOW_STALE_METADATA": False, "CSV_PATH": "reviewed.csv", "progress": Mock(),
+            "display": Mock(), "dbutils": Mock(), "json": json, "logging": logging,
+        }
+        exec("from dbx_metadata_generator.review_csv import COLUMN_DESCRIPTION, TABLE_DESCRIPTION, parse_write_flag", namespace)
+        exec(self.apply["apply-cell-03"], namespace)
+        with contextlib.redirect_stdout(io.StringIO()):
+            exec(self.apply["apply-cell-04"], namespace)
+        self.assertCountEqual(writes, list(commands))
+        self.assertEqual(comments, {"metroplex": "Reviewed metroplex", "other_catalog": "Reviewed other_catalog"})
+        self.assertEqual(namespace["RUN_SUMMARY"]["applied_count"], 2)
+        self.assertEqual(namespace["RUN_SUMMARY"]["error_count"], 0)
 
     def test_stale_view_comment_blocks_all_writes(self):
         namespace, _, writes = self.apply_namespace(stale=True)

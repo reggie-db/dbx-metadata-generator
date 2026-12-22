@@ -22,6 +22,11 @@ class ConfigurationTest(unittest.TestCase):
         self.assertEqual(settings["views_only"], "true")
         widgets.text.assert_not_called()
 
+    def test_cell_configuration_preserves_multiple_catalog_selectors(self):
+        selectors = ["metroplex.sales", "other_catalog.sales"]
+        settings = notebook_settings({"include": selectors}, self.widgets({}))
+        self.assertEqual(json.loads(settings["include"]), selectors)
+
     def test_explicit_widget_mode_preserves_job_parameters_and_creates_missing_defaults(self):
         widgets = self.widgets({CONFIGURATION_SOURCE: "widgets", "include": '["job.schema"]'})
         settings = notebook_settings({"include": [], "max_tables": 25}, widgets)
